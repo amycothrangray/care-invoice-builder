@@ -38,6 +38,8 @@ const S = {
   dblBill: [],         // completed jobs that may duplicate a billed cancellation
   milSkipped: [],      // mileage form entries that don't belong on this invoice
   milCol: "", milBlank: 0,
+  timeChanges: [],     // jobs whose worked times moved more than 45 min from the request
+  timeUnchecked: 0,    // jobs with no finished Pacific-time booking to compare against
   milSource: "none",   // "book" (bookings mileage cols) · "form" (Cognito) · "reimb" (estimate)
   lifesavers: [],      // Sitterwise lifesaver bonuses — never billed to Care.com
   careHasStatus: false,// did the Care export carry a Status column?
@@ -198,6 +200,43 @@ const MILE_RATES = [
 ];
 const mileRateFor = ym => MILE_RATES.find(x => String(ym || "") >= x.from)?.rate ?? MILE_RATES[0].rate;
 const invoiceMileRate = () => mileRateFor(`${S.year}-${String(S.month).padStart(2,"0")}`);
+
+/* Care.com wants a note on any time change greater than this many minutes. */
+const TIME_NOTE_MIN = 45;
+const toMin = t => { const [h,m]=t.split(":").map(Number); return h*60+m; };
+const hrMin = n => [Math.floor(n/60) ? Math.floor(n/60)+" hr" : "", n%60 ? n%60+" min" : ""].filter(Boolean).join(" ");
+const span12 = (s,e) => `${fmt12(s)}–${fmt12(e)}`;
+
+/* Compare what Care.com requested with what the caregiver worked. The Care export
+   holds the requested times. A Sitterwise booking holds the BOOKED times until the
+   caregiver checks out, and the WORKED times after, so only finished bookings count.
+   The bookings export is always Pacific time and Care.com's is local to the job, so
+   out-of-state jobs can't be compared. Anything we can't pair with exactly one
+   booking on the same date is counted as unchecked, never guessed at. */
+function findTimeChanges(jobs, bRows) {
+  const finished = r => (r.status==="completed" || r.status==="paid") && r.start && r.end;
+  const sameCg = (a,b) => lastName(a).toLowerCase()===lastName(b).toLowerCase() && firstName(a).slice(0,4)===firstName(b).slice(0,4);
+  const changes = []; let unchecked = 0;
+  for (const j of jobs) {
+    let hits = [];
+    if (j.state === "CA") {
+      hits = bRows.filter(r => r.date===j.date && r.jobs.includes(j.jid) && finished(r));
+      if (hits.length > 1) hits = hits.filter(r => sameCg(r.cg, j.cg));
+      if (!hits.length) hits = bRows.filter(r => r.date===j.date && !r.jobs.length && r.svc==="Corporate (Invoiced)" && finished(r) && sameCg(r.cg, j.cg));
+    }
+    if (hits.length !== 1) { unchecked++; continue; }
+    const r = hits[0];
+    const length = (s,e) => (toMin(e)-toMin(s)+1440)%1440;
+    const startBy = (toMin(r.start)-toMin(j.start)+2160)%1440-720;   // minutes later (+) or earlier (-)
+    const longerBy = length(r.start,r.end)-length(j.start,j.end);
+    const endBy = startBy+longerBy;
+    if (Math.max(Math.abs(startBy), Math.abs(endBy), Math.abs(longerBy)) <= TIME_NOTE_MIN) continue;
+    changes.push({ jid:j.jid, cg:j.cg, client:j.client, date:j.date, start:j.start, end:j.end,
+      workedStart:r.start, workedEnd:r.end, longerBy, adminNote:r.note,
+      note:`Time change: requested ${span12(j.start,j.end)}, worked ${span12(r.start,r.end)}.` });
+  }
+  return { changes, unchecked };
+}
 
 /* The Cognito mileage-request export. Column names on this form have changed
    before, so match them generously — and when the miles column genuinely can't
@@ -569,6 +608,9 @@ function analyze(careWB, bookWB, milWB, xeroTxt) {
   S.cancExcluded = excluded;
   S.jobs = jobs; S.unmatched = unmatched; S.mileageCand = mileageCand;
 
+  const times = findTimeChanges(jobs, bRows);
+  S.timeChanges = times.changes; S.timeUnchecked = times.unchecked;
+
   // weekly OT check (warn only — historically never triggers)
   const wk = {};
   jobs.forEach(j => { const k=j.cg+"|"+isoWeek(j.date); wk[k]=(wk[k]||0)+Math.min(j.hrs,8); });
@@ -620,6 +662,8 @@ function renderQuestions(extra) {
     (S.milSource==="form" && S.milBlank) ? `<span class="chip warn">⚠ ${S.milBlank} mileage submission(s) had no billable miles in “${esc(S.milCol)}” — they will bill $0 unless you type the miles in below</span>` : "",
     S.mileageCand.some(m=>m.include && !m.miles) ? `<span class="chip warn">⚠ ${S.mileageCand.filter(m=>m.include && !m.miles).length} mileage row(s) are ticked but set to 0 miles — they add nothing to the invoice</span>` : "",
     S.mileageCand.some(m=>m.mismatch) ? `<span class="chip warn">⚠ ${S.mileageCand.filter(m=>m.mismatch).length} mileage claim(s) filed by someone other than the caregiver on the job — unticked, confirm who drove</span>` : "",
+    S.timeChanges.length ? `<span class="chip warn">⏱ ${S.timeChanges.length} time change(s) over ${TIME_NOTE_MIN} min — add the reason below</span>` : "",
+    S.timeUnchecked ? `<span class="chip warn">${S.timeUnchecked} job(s) could not be checked for time changes — no single finished Sitterwise booking in Pacific time to compare</span>` : "",
     S.dblBill.length ? `<span class="chip warn">⚠ ${S.dblBill.length} possible double-bill(s): a billed cancellation's caregiver also has a completed job that day — see below</span>` : "",
     S.adminNotes.length ? `<span class="chip note">📝 ${S.adminNotes.length} admin note(s) in the bookings file — shown next to the calls below</span>` : "",
     S.careHasStatus
@@ -648,6 +692,19 @@ function renderQuestions(extra) {
         <td><input type="text" data-uidx="${i}" class="inp-client" value="" placeholder="Care.com Family" style="width:200px"></td></tr>${n?`<tr><td colspan="4" class="adminnote">📝 ${esc(n.note)}</td></tr>`:""}`;
       }).join("");
   } else $("q-clients").style.display = "none";
+
+  // time changes
+  if (S.timeChanges.length) {
+    $("q-times").style.display = "block";
+    $("tbl-times").innerHTML = `<tr><th>Job</th><th>Caregiver</th><th>Date</th><th>Requested</th><th>Worked</th><th>Difference</th></tr>` +
+      S.timeChanges.map((c,i)=>{
+        const diff = c.longerBy ? `${hrMin(Math.abs(c.longerBy))} ${c.longerBy>0?"longer":"shorter"}` : "same hours, moved";
+        return `<tr class="salrow"><td class="mono">${esc(c.jid)}</td><td>${esc(c.cg)}</td><td class="mono">${c.date.slice(5)}</td>
+        <td class="mono">${span12(c.start,c.end)}</td><td class="mono">${span12(c.workedStart,c.workedEnd)}</td>
+        <td><span class="pill less">${diff}</span></td></tr>
+        <tr class="salrow"><td colspan="6"><input type="text" data-tidx="${i}" class="inp-tnote" aria-label="Note to Care.com for job ${esc(c.jid)}" value="${esc(c.note)}" style="width:100%"></td></tr>${c.adminNote?`<tr><td colspan="6" class="adminnote">📝 ${esc(c.adminNote)}</td></tr>`:""}`;
+      }).join("");
+  } else $("q-times").style.display = "none";
 
   // mileage
   if (S.mileageCand.length || S.milSkipped.length) {
@@ -791,6 +848,8 @@ function collectAnswers() {
   document.querySelectorAll(".inp-miles").forEach(inp=>{ S.mileageCand[+inp.dataset.miles].miles = Math.max(0, parseFloat(inp.value)||0); });
   S.jobs.forEach(j=>j.miles=0);
   S.mileageCand.forEach(m=>{ if (m.include) { const j=S.jobs.find(x=>x.jid===m.jid); if (j) j.miles = m.miles; } });
+  S.jobs.forEach(j=>j.timeNote="");
+  document.querySelectorAll(".inp-tnote").forEach(inp=>{ const c=S.timeChanges[+inp.dataset.tidx], j=c && S.jobs.find(x=>x.jid===c.jid && x.date===c.date); if (j) j.timeNote = inp.value.trim(); });
   document.querySelectorAll(".inp-cmode").forEach(sel=>{ S.cancBillable[+sel.dataset.cidx].mode = sel.value; });
   document.querySelectorAll(".inp-cid").forEach(inp=>{ const v=inp.value.trim(); if (v) S.cancBillable[+inp.dataset.cidx].bk = v; });
   S.excludeJobs = new Set();
@@ -906,6 +965,7 @@ async function buildWorkbook(a) {
     let bh=j.hrs, rs=j.start, re=j.end, note="";
     if (bh<4){ re=addMin(rs,240); note=`4-hr minimum applied (booked ${bh} hrs).`; bh=4; }
     if (j.miles>0) note=(note?note+" ":"")+`Mileage ${j.miles} mi round trip over 40-mi threshold @ $${a.mileRate}.`+(j.bonus>0?" Bonus + mileage both pre-approved.":"");
+    if (j.timeNote) note = j.timeNote+(note?" "+note:"");
     if (bh<=8.000001) {
       styleDataRow(r); setCommon(r,j); setTimes(r,rs,re);
       ws.getCell(r,12).value=a.rate; if (j.bonus) ws.getCell(r,13).value=j.bonus; if (j.miles) ws.getCell(r,14).value=j.miles;

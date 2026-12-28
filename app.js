@@ -877,7 +877,7 @@ async function buildWorkbook(a) {
   ws.getCell("A2").value="Sitterwise, Inc."; ws.getCell("A2").font=DFONT;
   ws.getCell("B2").value=a.invNum; ws.getCell("B2").font=DFONT;
   const notes=[
-    "* Please provide a note in the notes column for any time changes that are greater than one hour.",
+    "* Please provide a note in the notes column for any time changes that are greater than 45 minutes.",
     "* Mileage must be pre-approved by your Relationship Manager and CANNOT be charged in addition to a bonus. ",
     `* Mileage applies to mileage over 40 miles round trip at $${a.mileRate}/mile.`];
   notes.forEach((t,i)=>{ const c=ws.getCell(1+i,9); c.value=t; c.font={name:"Calibri",size:9,color:{argb:"FFCC0000"}}; });

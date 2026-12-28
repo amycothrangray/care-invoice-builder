@@ -72,7 +72,8 @@ internal guidance only — they are never printed on the invoice.
 
 - $42/hr regular · 1.5× CA overtime over 8 hrs/day (rate editable)
 - 4-hour minimum on short bookings
-- Mileage over 40-mile round trip at $0.76/mi (rate editable)
+- Mileage over 40-mile round trip at the IRS rate for the month worked: $0.765/mi from
+  January 2027, $0.76/mi before that (rate editable; add new rates to `MILE_RATES` in `app.js`)
 - Cancellations: $30 flat for >24 hr notice; booked hours (capped at 8) at the
   hourly rate for <24 hr; one fee for multi-day or double-staffed bookings
 - Bonuses from the Care.com export, never duplicated onto overtime lines

@@ -1,7 +1,7 @@
 /* Sitterwise Invoice Builder — the Care.com invoice, then every other
    invoiced client. All logic runs client-side. Rules mirror the monthly workflow:
    $42/hr (editable) · CA daily OT 1.5× over 8h/day · 4-hr minimum ·
-   mileage over 40mi RT at $0.76/mi (editable) · cancellation reconciliation
+   mileage over 40mi RT at the IRS rate for the month worked (editable) · cancellation reconciliation
    with reassignment-shadow + couldn't-fill exclusion and multi-day grouping.
 
    ── PULLING THE CARE.COM EXPORT ────────────────────────────────────────────
@@ -188,6 +188,16 @@ function sheetRows(wb) {
   const ws = wb.Sheets[wb.SheetNames[0]];
   return XLSX.utils.sheet_to_json(ws, {header:1, raw:true, defval:null});
 }
+
+/* IRS mileage rate by the date the job was worked, newest first. Each new rate
+   gets a line here; the older ones stay, because January is when December's
+   invoice gets built and those miles still bill at December's rate. */
+const MILE_RATES = [
+  { from: "2027-01", rate: 0.765 },
+  { from: "0000-00", rate: 0.76 },
+];
+const mileRateFor = ym => MILE_RATES.find(x => String(ym || "") >= x.from)?.rate ?? MILE_RATES[0].rate;
+const invoiceMileRate = () => mileRateFor(`${S.year}-${String(S.month).padStart(2,"0")}`);
 
 /* The Cognito mileage-request export. Column names on this form have changed
    before, so match them generously — and when the miles column genuinely can't
@@ -452,7 +462,7 @@ function analyze(careWB, bookWB, milWB, xeroTxt) {
         const match = jobFor(r);
         const desc = r.reimbDesc ? `reimbursement “${r.reimbDesc}” ($${r.reimb.toFixed(2)})` : `$${r.reimb.toFixed(2)} reimbursement`;
         const mixed = /\+|\/|extra|additional|kid|child/i.test(r.reimbDesc) && /mile/i.test(r.reimbDesc);
-        const est = Math.round(r.reimb/0.76);
+        const est = Math.round(r.reimb/mileRateFor((r.date||"").slice(0,7) || ym));
         if (match) mileageCand.push({ jid: match.jid, cg: match.cg, client: r.client, date: r.date, reimb: r.reimb,
           miles: est, subMiles: est, subAmt: r.reimb, include: !(match.bonus > 0), conflict: match.bonus > 0,
           src: "estimated from reimbursement — upload the mileage form export for exact figures",
@@ -625,6 +635,7 @@ function renderQuestions(extra) {
   $("chips").innerHTML = chips;
 
   $("q-settings").style.display = "block";
+  $("set-mile").value = invoiceMileRate();
   $("set-invnum").value = `SW-CARE-${S.year}-${String(S.month).padStart(2,"0")}`;
 
   // unmatched clients
@@ -659,7 +670,7 @@ function renderQuestions(extra) {
         <td class="mono">${m.jid}</td><td>${m.cg}</td><td class="mono">${m.date.slice(5)}</td>
         <td class="mono submitted">${sub}</td>
         <td><input type="number" data-miles="${i}" class="inp-miles" value="${+(+m.miles).toFixed(2)}" min="0" step="0.01" style="width:84px"></td>
-        <td><span class="amtwrap">$<input type="number" data-amt="${i}" class="inp-amt" value="${(m.miles*0.76).toFixed(2)}" min="0" step="0.01" style="width:88px"></span></td>
+        <td><span class="amtwrap">$<input type="number" data-amt="${i}" class="inp-amt" value="${(m.miles*invoiceMileRate()).toFixed(2)}" min="0" step="0.01" style="width:88px"></span></td>
         <td>${st} <span class="adj" data-adj="${i}"></span></td></tr>${m.note?`<tr class="salrow"><td></td><td colspan="7" class="adminnote">📝 ${esc(m.note)}</td></tr>`:""}`;
       }).join("");
     if (S.milSkipped.length) {
@@ -738,7 +749,7 @@ function renderQuestions(extra) {
     const row = document.querySelector(`[data-mrow="${i}"]`); if (row) row.classList.toggle("skipped", !on);
     updateTape();
   }));
-  const mrate = () => parseFloat($("set-mile").value) || 0.76;
+  const mrate = () => parseFloat($("set-mile").value) || invoiceMileRate();
   const syncAdj = i => {
     const m = S.mileageCand[i], el = document.querySelector(`[data-adj="${i}"]`);
     if (!el) return;
@@ -771,7 +782,7 @@ function renderQuestions(extra) {
 
 function collectAnswers() {
   const rate = parseFloat($("set-rate").value)||42;
-  const mileRate = parseFloat($("set-mile").value)||0.76;
+  const mileRate = parseFloat($("set-mile").value)||invoiceMileRate();
   const cancFee = parseFloat($("set-cancfee").value)||30;
   document.querySelectorAll(".inp-client").forEach(inp=>{
     const j = S.unmatched[+inp.dataset.uidx];

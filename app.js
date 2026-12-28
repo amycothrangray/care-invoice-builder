@@ -1466,7 +1466,7 @@ function askPayload() {
 }
 
 function askInit() {
-  const box = $("ask-card"); if (!box) return;
+  const box = $("ask-card"); if (!box || !box.classList.contains("locked")) return;   // already wired by an earlier read
   box.classList.remove("locked");
   const pw = $("ask-pw");
   try { pw.value = localStorage.getItem("sw-ask-pw") || ""; } catch {}

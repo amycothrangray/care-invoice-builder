@@ -47,7 +47,7 @@ The bookings export needs no special handling: pull the whole month.
    - any client names it couldn't match
    - the reason for any time change over 45 minutes (see below)
    - whether each short shift bills the requested or the worked hours
-   - the miles Care.com approved for each job
+   - the miles for each job where the form and the checkout don't agree
    - why each job was cancelled, which decides whether it bills at all. The fee is
      **pre-set from the measured notice** (>24hr flat · <24hr hours · no charge). Each row shows where it came from: `✓ Care` means Care.com listed
      the cancellation and the ID is theirs; `⚠ not in Care export` means only
@@ -60,12 +60,22 @@ says what is still open.
 The receipt tape on the right shows the running total as you answer.
 The spreadsheet's own formulas do the final math.
 
-**Mileage:** upload the caregiver Mileage Request form export (Cognito) as an
-optional third file. The app matches each submission to its invoice job and explains
-every one it leaves off, but the caregiver's miles are only a guide: Care.com pays the
-miles its Relationship Manager approved, so nothing bills until that number is typed in.
-Jobs that also carry a bonus start at **Not approved**. A job that isn't listed can be
-added. Without the form, the guide falls back to the bookings export.
+**Mileage:** the caregiver gives the miles twice: on the Mileage Request form (Cognito),
+which you upload as an optional third file, and at checkout in Sitterwise, which comes in
+with the bookings export. The app puts both beside each job, as miles over the 40-mile
+round trip:
+
+- They agree: the miles are filled in as approved, and you can still change them.
+- They differ, or only one is there: nothing bills until you press the number to use or type
+  the approved one.
+- The job has a bonus, or the form was filed by someone who didn't work it: the row starts at
+  **Not approved**.
+
+A match only shows that the caregiver gave the same number twice. Care.com pays the miles its
+Relationship Manager approved, so check them against the approval email. If a round trip is
+over 50 miles and the office hasn't entered the approved number in Sitterwise, the row says
+so. A job that isn't listed can be added. With no form and no checkout miles, the app
+estimates from the Reimbursement column.
 
 **Time changes:** Care.com wants a note in the Notes column for any time change
 greater than 45 minutes. The app compares the requested times in the Care.com
@@ -130,7 +140,7 @@ name**, with aliases and fallbacks, so older files still load:
 | --- | --- |
 | `Total Hours` | now `Hours Worked` + `Hours Billed`. Billed is what gets billed; any of the three names works. |
 | `Care.com Job Number` | new — an exact join to the Care export for client names, replacing the old caregiver+date+time guess. One cell may list every day of a multi-day booking. |
-| `Mileage Approval Status`, `Payable Miles`, `Mileage Approved Miles`, `Round Trip Miles`, `Mileage Amount` | new — used as the mileage source when populated, ahead of the Cognito form and the reimbursement estimate. |
+| `Mileage Approval Status`, `Payable Miles`, `Mileage Approved Miles`, `Round Trip Miles`, `Mileage Amount` | new — the caregiver's checkout miles, compared with the Cognito form. `Round Trip Miles` and `Mileage Approved Miles` are both full round trips. |
 | `Lifesaver Bonus` | new — surfaced as excluded, never billed. |
 | `Minimum Applied` | new — read alongside the app's own 4-hour-minimum check. |
 

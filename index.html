@@ -177,6 +177,8 @@ td.submitted{color:var(--muted);font-size:12px;white-space:nowrap}
 #tbl-extra td:nth-child(4),#tbl-short td:nth-child(4){white-space:nowrap}
 #q-extra,#q-short,#q-mileage,#q-canc{overflow-x:auto}
 .inp-creason,.inp-cmode{width:165px}
+.usemi{font-family:var(--mono);font-size:12.5px;padding:4px 10px;border:1px solid var(--line);border-radius:999px;background:#fff;color:var(--navy);cursor:pointer;white-space:nowrap}
+.usemi:hover{border-color:var(--coral)}
 .pill.skip{background:#EDF1F5;color:var(--muted);border-color:#DFE6EC}
 .pill.multi{background:var(--teal-pale);color:#2F7F72;border-color:var(--teal-line)}
 .pill.less{background:var(--salmon);color:var(--coral-dark);border-color:var(--salmon-deep)}
@@ -220,7 +222,7 @@ footer b{color:var(--navy)}
   <!-- STEP 1 -->
   <section class="card" id="card-upload">
     <h2>This month's exports <span class="badge">step 1</span></h2>
-    <p class="sub">Four files. The Care.com export is the billing source of truth (jobs, bonuses, cancellations); bookings supplies client names; the mileage form gives exact billable miles; the Xero export drives everything that isn't Care.com.</p>
+    <p class="sub">Four files. The Care.com export is the billing source of truth (jobs, bonuses, cancellations); bookings supplies client names; the mileage form is checked against the checkout miles; the Xero export drives everything that isn't Care.com.</p>
     <div class="callout">
       <b>Pull the Care.com export with <u>both</u> cancelled and active/completed jobs</b> — don't filter it to one status.
       <a href="https://github.com/amycothrangray/care-invoice-builder#pulling-the-exports" target="_blank" rel="noopener">Why</a>
@@ -250,7 +252,7 @@ footer b{color:var(--navy)}
       <label class="drop" id="drop-mil" style="grid-column:1 / -1">
         <div class="ic">🚗</div>
         <div class="dt">Mileage requests</div>
-        <div class="dd">Export of the caregiver Mileage Request form (Cognito) — the source of truth for billable miles and the amounts Saudia approves.</div>
+        <div class="dd">Export of the caregiver Mileage Request form (Cognito) — checked against the miles the caregiver typed at checkout.</div>
         <div class="fname" id="fname-mil"></div>
         <input type="file" id="file-mil" accept=".xlsx,.xls,.csv">
       </label>
@@ -304,7 +306,7 @@ footer b{color:var(--navy)}
 
     <div id="q-mileage" style="display:none">
       <h3 style="font-size:14px;color:var(--navy);margin:22px 0 2px">Mileage</h3>
-      <p class="sub" style="margin-bottom:4px">Care.com pays only the miles Saudia approved by email, so type the approved number for each job. The caregiver's own number is only a guide, and nothing bills until the approved one is in. A job with a bonus gets no mileage unless Saudia approved both, so those start at <b>Not approved</b>.</p>
+      <p class="sub" style="margin-bottom:4px">When the caregiver's checkout miles and the Cognito form agree, they're filled in for you. When they don't, or one is missing, press the number to bill or type the one Saudia approved. These are the miles over the 40-mile round trip. A match shows the caregiver gave the same number twice, not that Saudia approved it, so change any that differ from the approval email. A job with a bonus starts at <b>Not approved</b>, because Care.com pays both only when Saudia approved both.</p>
       <table class="q" id="tbl-mileage"></table>
       <p class="sub" style="margin:10px 0 0">Did Saudia approve miles on a job that isn't listed? <select id="mil-add-job" aria-label="Job to add approved miles to"></select> <button type="button" class="sg" id="mil-add-btn" style="border:1px solid var(--line);border-radius:999px">Add it</button></p>
       <details class="excl" id="mil-skipped" style="display:none"><summary>Mileage submissions NOT on this invoice (and why)</summary><ul id="mil-skipped-list"></ul></details>

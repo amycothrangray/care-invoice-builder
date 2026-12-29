@@ -270,7 +270,7 @@ footer b{color:var(--navy)}
       <div class="set-grid">
         <div class="field"><label>Invoice #</label><input id="set-invnum" type="text"></div>
         <div class="field"><label>Hourly rate</label><input id="set-rate" type="number" step="0.01" value="42.00"><div class="note">OT bills at 1.5×</div></div>
-        <div class="field"><label>Mileage rate / mi</label><input id="set-mile" type="number" step="0.001" value="0.76"><div class="note">Over 40-mi round trip</div></div>
+        <div class="field"><label>Mileage rate / mi</label><input id="set-mile" type="number" step="0.001" value="0.765"><div class="note">Over 40-mi round trip · set by invoice month</div></div>
         <div class="field"><label>Cancellation flat fee</label><input id="set-cancfee" type="number" step="0.01" value="30.00"><div class="note">For &gt;24 hr notice</div></div>
       </div>
     </div>
@@ -279,6 +279,12 @@ footer b{color:var(--navy)}
       <h3 style="font-size:14px;color:var(--navy);margin:22px 0 2px">Missing client names</h3>
       <p class="sub" style="margin-bottom:4px">These Care.com jobs had no clean match in the bookings file. Fill in the client, or leave the placeholder.</p>
       <table class="q" id="tbl-clients"></table>
+    </div>
+
+    <div id="q-times" style="display:none">
+      <h3 style="font-size:14px;color:var(--navy);margin:22px 0 2px">Time changes over 45 minutes</h3>
+      <p class="sub" style="margin-bottom:4px">Care.com wants a note on these. The worked times come from the caregiver's checkout in Sitterwise. The note under each job prints in the Notes column, so <b>add the reason</b> before you build, or clear the box to leave it off. The billed hours still follow the Care.com export.</p>
+      <table class="q" id="tbl-times"></table>
     </div>
 
     <div id="q-mileage" style="display:none">

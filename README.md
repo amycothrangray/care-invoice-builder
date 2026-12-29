@@ -45,6 +45,7 @@ The bookings export needs no special handling: pull the whole month.
    asks about the true judgment calls:
    - rate / mileage rate / invoice number (pre-filled, editable)
    - any client names it couldn't match
+   - the reason for any time change over 45 minutes (see below)
    - which mileage reimbursements to include, and the billable miles
    - how to bill each cancellation — now **pre-set from the measured notice**
      (>24hr flat · <24hr hours · no charge), so you're confirming rather than
@@ -63,6 +64,14 @@ auto-skips jobs that also carry a bonus (Care.com won't pay both unless
 pre-approved), and explains every submission it leaves off. Without the form,
 mileage falls back to reimbursement-based estimates.
 
+**Time changes:** Care.com wants a note in the Notes column for any time change
+greater than 45 minutes. The app compares the requested times in the Care.com
+export with the worked times in the bookings export (a booking holds the worked
+times once the caregiver checks out). Jobs whose start, end or length moved more
+than 45 minutes are listed in step 2 with a note giving both sets of times; type
+the reason in. Billed hours don't change. Out-of-state jobs, and jobs without one
+finished booking to compare, are counted as "could not be checked."
+
 If the bookings export has an **Admin Notes** column, each note appears right
 next to the judgment call it explains (cancellations, mileage, unmatched
 clients), plus a full list under "All admin notes this month." Notes are
@@ -72,7 +81,8 @@ internal guidance only — they are never printed on the invoice.
 
 - $42/hr regular · 1.5× CA overtime over 8 hrs/day (rate editable)
 - 4-hour minimum on short bookings
-- Mileage over 40-mile round trip at $0.76/mi (rate editable)
+- Mileage over 40-mile round trip at the IRS rate for the month worked: $0.765/mi from
+  January 2027, $0.76/mi before that (rate editable; add new rates to `MILE_RATES` in `app.js`)
 - Cancellations: $30 flat for >24 hr notice; booked hours (capped at 8) at the
   hourly rate for <24 hr; one fee for multi-day or double-staffed bookings
 - Bonuses from the Care.com export, never duplicated onto overtime lines

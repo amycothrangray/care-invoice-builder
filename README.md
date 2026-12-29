@@ -104,6 +104,26 @@ internal guidance only — they are never printed on the invoice.
 - State comes from the Care export's city/state/zip, so out-of-state jobs
   (e.g. a Miami Beach booking) aren't stamped `CA`
 
+## Bright Horizons
+
+Bright Horizons jobs go on their own invoice, in the last card on the page. It needs
+the bookings export from step 1 and the authorization emails, pasted in oldest first.
+The Care.com file isn't needed.
+
+1. The first time on a computer, choose `bright-horizons-setup.json`. The browser
+   remembers it. It holds the rates, the billing details and their invoice template. **Don't add that file to this repo:** the repo and the site are
+   public and the agreement's terms are confidential. The code, tests and this page
+   hold no Bright Horizons rates or limits for the same reason.
+2. Paste the emails and press **Read the Bright Horizons jobs**. The bookings export
+   has no case number for these jobs, so each one is matched by family, date and
+   caregiver, and anything that differs from the authorization is marked **Check**.
+3. Fix or confirm each job, then download their template, filled in. While any job is
+   still on its scheduled hours, the file is named and marked as a draft. Jobs that
+   haven't happened yet stay off.
+
+`bright-horizons-rules.js` reads and prices, `bright-horizons.js` draws the card and
+the workbook. `npm test` runs the rules on made-up jobs and made-up rates.
+
 ## Export formats
 
 Both exports gained columns in August 2026. Columns are matched **by header

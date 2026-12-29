@@ -3,6 +3,9 @@
   "private": true,
   "type": "module",
   "description": "Sitterwise invoice builder — static site plus one Netlify function for the ask-a-question panel.",
+  "scripts": {
+    "test": "node --test"
+  },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.122.0"
   }

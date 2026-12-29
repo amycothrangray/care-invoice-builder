@@ -3,7 +3,7 @@
 # repo root instead would also publish node_modules (thousands of files created
 # by that same npm install) along with package.json and the function source.
 [build]
-  command = "npm install && rm -rf dist && mkdir -p dist && cp index.html app.js dist/"
+  command = "npm install && rm -rf dist && mkdir -p dist && cp index.html app.js bright-horizons-rules.js bright-horizons.js dist/"
   publish = "dist"
   functions = "netlify/functions"
 

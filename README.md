@@ -73,9 +73,10 @@ round trip:
 
 A match only shows that the caregiver gave the same number twice. Care.com pays the miles its
 Relationship Manager approved, so check them against the approval email. If a round trip is
-over 50 miles and the office hasn't entered the approved number in Sitterwise, the row says
-so. A job that isn't listed can be added. With no form and no checkout miles, the app
-estimates from the Reimbursement column.
+over 50 miles and Sitterwise has no approved number for it, the row says to check. If the
+caregiver gave two different numbers for one job, nothing is filled in. A job that isn't
+listed can be added. Jobs with no miles in either place are estimated from the Reimbursement
+column.
 
 **Time changes:** Care.com wants a note in the Notes column for any time change
 greater than 45 minutes. The app compares the requested times in the Care.com

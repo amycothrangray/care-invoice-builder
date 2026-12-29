@@ -419,23 +419,29 @@ function parseMileageForm(wb) {
    filed by someone who didn't work it, always waits for its own press.
    include: true = approved, false = not approved, null = not answered yet. */
 function pairMileage(jobs, formClaims, checkoutClaims, estimates) {
-  // Two claims for one job would fight over it: the caregiver who worked it wins.
+  // Two claims for one job would fight over it. Best first: the caregiver who worked it,
+  // then a row that names the job, then one with miles on it. If that caregiver gave two
+  // different numbers, neither is trusted enough to fill in.
+  const rank = c => c.own*4 + c.numbered*2 + (c.miles > 0);
   const onePerJob = (claims, where) => {
     const kept = new Map();
     for (const c of claims) {
-      const k = kept.get(c.jid), win = !k || (c.own && !k.own) ? c : k, lose = win === c ? k : c;
+      const k = kept.get(c.jid), win = !k || rank(c) > rank(k) ? c : k, lose = win === c ? k : c;
       kept.set(c.jid, win);
+      if (lose && (lose.split || (lose.own && lose.numbered && Math.abs(lose.miles - win.miles) >= 0.05))) win.split = true;
       if (lose) S.milSkipped.push(`${lose.by} — a second mileage entry ${where} for job ${c.jid}, ${lose.miles} mi. The one listed above is ${win.by}'s, ${win.miles} mi`);
     }
     return kept;
   };
   const form = onePerJob(formClaims, "on the form"), checkout = onePerJob(checkoutClaims, "at checkout"), est = onePerJob(estimates, "in the reimbursements");
-  return jobs.filter(j => [form,checkout,est].some(src => src.get(j.jid)?.miles > 0)).map(j => {
+  const ids = jobs.map(j => j.jid);
+  return jobs.filter((j,i) => ids.indexOf(j.jid) === i && [form,checkout,est].some(src => src.get(j.jid)?.miles > 0)).map(j => {
     const f = form.get(j.jid), c = checkout.get(j.jid), e = est.get(j.jid);
     const conflict = j.bonus > 0, mismatch = !!f?.mismatch;
     const agree = !!f && !!c && !mismatch && Math.abs(f.miles - c.miles) < 0.05;
-    const filled = agree && !conflict;
-    return { jid:j.jid, cg:j.cg, client:j.client, date:j.date, submitter:f?.submitter || "", mismatch, conflict, agree, filled,
+    const split = !!(f?.split || c?.split) || ids.filter(id => id === j.jid).length > 1;
+    const filled = agree && !conflict && !split && !c.zeroApproval;
+    return { jid:j.jid, cg:j.cg, client:j.client, date:j.date, submitter:f?.submitter || "", mismatch, conflict, agree, filled, split,
       formMiles: f ? f.miles : null, checkoutMiles: c ? c.miles : null, estMiles: e ? e.miles : null, pending: !!c?.pending,
       claimedAmount: (f || c || e).amt || 0, miles: filled ? f.miles : null, include: filled ? true : conflict || mismatch ? false : null,
       note: [f?.note, c?.note, e?.note].filter(Boolean).join(" · ") };
@@ -495,7 +501,7 @@ function analyze(careWB, bookWB, milWB, xeroTxt) {
       minApplied: /^(true|yes|1)$/i.test(String(at(r,IDX.minApp) ?? "").trim()),
       cg: cleanName(at(r,IDX.cg)), status: String(at(r,IDX.status)||"").trim().toLowerCase(),
       reimb: money2num(at(r,IDX.reimb)), reimbDesc: String(at(r,IDX.reimbD) ?? "").replace(/\s+/g," ").trim(),
-      rtMiles: money2num(at(r,IDX.rtMi)), apprMiles: money2num(at(r,IDX.apprMi)),
+      rtMiles: money2num(at(r,IDX.rtMi)), apprMiles: money2num(at(r,IDX.apprMi)), apprEntered: String(at(r,IDX.apprMi) ?? "").trim() !== "",
       milStatus: String(at(r,IDX.milSt) ?? "").trim().toLowerCase(),
       payMiles: money2num(at(r,IDX.payMi)), milAmt: money2num(at(r,IDX.milAmt)),
       tip: money2num(at(r,IDX.tip)), bonus: money2num(at(r,IDX.bonus)), lifesaver: money2num(at(r,IDX.life)),
@@ -621,7 +627,7 @@ function analyze(careWB, bookWB, milWB, xeroTxt) {
       // the job she did work, so the same drive arrives twice under two job numbers.
       const sameCg = e.name && j.cg && firstName(e.name)===firstName(j.cg) && lastName(e.name)===lastName(j.cg);
       const mismatch = !!(e.name && !sameCg);
-      formClaims.push({ jid: j.jid, by: e.name || j.cg, submitter: e.name || "", mismatch, own: !mismatch, miles: e.over, amt: e.amt, src: "form"+how,
+      formClaims.push({ jid: j.jid, by: e.name || j.cg, submitter: e.name || "", mismatch, own: !mismatch, numbered: true, miles: e.over, amt: e.amt, src: "form"+how,
         note: mismatch ? `Filed by ${e.name}, but the Care.com export has ${j.cg} on job ${j.jid}. Confirm who actually drove before billing this.` : "" });
     }
   }
@@ -637,20 +643,25 @@ function analyze(careWB, bookWB, milWB, xeroTxt) {
     const trip = r.rtMiles && r.apprMiles ? Math.min(r.rtMiles, r.apprMiles) : r.rtMiles || r.apprMiles;
     const miles = trip ? overForty(trip) : r.payMiles, j = jobFor(r);
     if (!j) { if (miles > 0) mileageOffInvoice.push(r); continue; }
-    checkoutClaims.push({ jid: j.jid, by: r.cg || j.cg, own: !r.cg || firstName(r.cg)===firstName(j.cg), miles, amt: r.milAmt, pending: r.milStatus === "pending", note: r.note || "" });
+    checkoutClaims.push({ jid: j.jid, by: r.cg || j.cg, own: !r.cg || firstName(r.cg)===firstName(j.cg), numbered: r.jobs.includes(j.jid), miles, amt: r.milAmt,
+      // a round trip over 50 miles needs an approval, and a 0 there is an unanswered box, not a yes
+      pending: r.milStatus === "pending" || (r.apprEntered && !r.apprMiles), zeroApproval: r.apprEntered && !r.apprMiles, note: r.note || "" });
   }
   if (!milEntries) S.milSource = checkoutClaims.length ? "book" : "reimb";
-  if (S.milSource === "reimb") {
+  // Jobs with no miles from either place can still have mileage typed in as a reimbursement.
+  {
+    const claimed = new Set([...formClaims, ...checkoutClaims].filter(c => c.miles > 0).map(c => c.jid));
     // Not every reimbursement is mileage — "$5 X 8hrs for an extra child" is not.
-    const looksMileage = r => /mile|mileage|\bmi\b|gas|drive|driving/i.test(r.reimbDesc + " " + r.note) || !r.reimbDesc;
+    const looksMileage = r => /mile|mileage|\bmi\b|gas|drive|driving/i.test(r.reimbDesc + " " + r.note) || (!r.reimbDesc && !milEntries);
     for (const r of corp) {
       if (!(r.reimb > 0)) continue;
       if (!looksMileage(r)) { S.milSkipped.push(`${r.client} ${r.date ? r.date.slice(5) : ""} — $${r.reimb.toFixed(2)} reimbursement is not mileage (“${r.reimbDesc}”), left off the invoice`); continue; }
       const match = jobFor(r);
+      if (match && claimed.has(match.jid)) continue;
       const desc = r.reimbDesc ? `reimbursement “${r.reimbDesc}” ($${r.reimb.toFixed(2)})` : `$${r.reimb.toFixed(2)} reimbursement`;
       const mixed = /\+|\/|extra|additional|kid|child/i.test(r.reimbDesc) && /mile/i.test(r.reimbDesc);
       const est = Math.round(r.reimb/mileRateFor((r.date||"").slice(0,7) || ym));
-      if (match) estimates.push({ jid: match.jid, by: r.cg || match.cg, own: !r.cg || firstName(r.cg)===firstName(match.cg), miles: est, amt: r.reimb,
+      if (match) estimates.push({ jid: match.jid, by: r.cg || match.cg, own: !r.cg || firstName(r.cg)===firstName(match.cg), numbered: r.jobs.includes(match.jid), miles: est, amt: r.reimb,
         note: [mixed ? `⚠ ${desc} covers more than mileage — enter only the mileage portion` : desc, r.note].filter(Boolean).join(" · ") });
       else mileageOffInvoice.push(r);
     }
@@ -815,7 +826,7 @@ function renderQuestions(extra) {
       : S.milSource==="book" ? `<span class="chip warn">no mileage form uploaded, so the checkout miles below have nothing to be checked against</span>`
       : `<span class="chip warn">no mileage form uploaded, so the miles below are estimated from reimbursements</span>`,
     S.mileageCand.some(m=>m.filled) ? `<span class="chip good">✓ ${S.mileageCand.filter(m=>m.filled).length} mileage claim(s) are the same at checkout and on the form, so they're filled in</span>` : "",
-    S.milSource==="form" && S.mileageCand.some(m=>!m.agree) ? `<span class="chip warn">⚠ ${S.mileageCand.filter(m=>!m.agree).length} mileage claim(s) aren't the same at checkout and on the form, or are missing from one — answer them below</span>` : "",
+    S.milSource==="form" && S.mileageCand.some(m=>!m.filled && !m.conflict && !m.mismatch) ? `<span class="chip warn">⚠ ${S.mileageCand.filter(m=>!m.filled && !m.conflict && !m.mismatch).length} mileage claim(s) need an answer below: the checkout and the form don't agree, or only one has the miles</span>` : "",
     (S.milSource==="form" && S.milBlank) ? `<span class="chip warn">⚠ ${S.milBlank} mileage submission(s) had no billable miles in “${esc(S.milCol)}”</span>` : "",
     S.mileageCand.some(m=>m.mismatch) ? `<span class="chip warn">⚠ ${S.mileageCand.filter(m=>m.mismatch).length} mileage claim(s) filed by someone other than the caregiver on the job — set to Not approved, confirm who drove</span>` : "",
     S.timeChanges.length ? `<span class="chip warn">⏱ ${S.timeChanges.length} time change(s) over ${TIME_NOTE_MIN} min — add the reason below</span>` : "",
@@ -989,26 +1000,31 @@ function renderMileage() {
   $("q-mileage").style.display = "block";
   const mrate = () => parseFloat($("set-mile").value) || invoiceMileRate();
   const show = v => v == null ? "" : +(+v).toFixed(2);
-  $("tbl-mileage").innerHTML = !S.mileageCand.length ? "" : `<tr><th>Saudia's answer</th><th>Job</th><th>Caregiver</th><th>Date</th>${S.milSource==="reimb" ? "<th>Estimate</th>" : "<th>At checkout</th><th>On the form</th>"}<th>Approved miles</th><th>Amount</th><th></th></tr>` +
+  const hasEst = S.mileageCand.some(m=>m.estMiles != null);
+  $("tbl-mileage").innerHTML = !S.mileageCand.length ? "" : `<tr><th>Saudia's answer</th><th>Job</th><th>Caregiver</th><th>Date</th>${S.milSource==="reimb" ? "" : "<th>At checkout</th><th>On the form</th>"}${hasEst ? "<th>Estimate</th>" : ""}<th>Approved miles</th><th>Amount</th><th></th></tr>` +
     S.mileageCand.map((m,i)=>{
-      const use = (v,where) => v == null ? `<span class="submitted">\u2014</span>` : v > 0 && !m.agree ? `<button type="button" class="usemi" data-use="${i}" data-v="${v}" title="Use the ${where} number">${show(v)} mi</button>` : `${show(v)} mi`;
+      const use = (v,where) => v == null ? `<span class="submitted">\u2014</span>` : v > 0 && !m.filled ? `<button type="button" class="usemi" data-use="${i}" data-v="${v}" title="Use the ${where} number">${show(v)} mi</button>` : `${show(v)} mi`;
       const st = m.mismatch
         ? `<span class="pill less" title="The mileage form was filed by ${esc(m.submitter)}, but the Care.com export shows ${esc(m.cg)} worked job ${esc(m.jid)}.">\u26a0 filed by ${esc(m.submitter)}, not ${esc(m.cg)}</span>`
         : m.conflict
         ? `<span class="pill less" title="Care.com pays no mileage on a job with a bonus unless Saudia approved both.">\u26a0 bonus on this job</span>`
-        : m.agree ? `<span class="pill multi">\u2713 match</span>${m.pending ? ` <span class="pill less" title="The round trip is over 50 miles and the office hasn't entered the approved number in Sitterwise. Check Saudia's email.">\u26a0 approval not entered in Sitterwise</span>` : ""}`
+        : m.split ? `<span class="pill less" title="The same caregiver gave two different numbers for this job. The other one is in the list under this table.">\u26a0 two entries</span>`
+        : m.filled ? `<span class="pill multi">\u2713 match</span>`
+        : m.agree ? `<span class="pill less" title="The checkout and the form agree, but the approved miles are entered as 0 in Sitterwise.">\u26a0 approved as 0 in Sitterwise</span>`
         : m.formMiles != null && m.checkoutMiles != null ? `<span class="pill less">\u26a0 don't match</span>`
         : m.formMiles != null ? `<span class="pill less">\u26a0 only on the form</span>`
-        : m.checkoutMiles != null ? `<span class="pill less">\u26a0 only at checkout</span>` : "";
+        : m.checkoutMiles != null ? `<span class="pill less">\u26a0 only at checkout</span>`
+        : m.estMiles != null ? `<span class="pill less">\u26a0 from a reimbursement</span>` : "";
+      const appr = m.pending ? ` <span class="pill less" title="The round trip is over 50 miles, and Sitterwise has no approved number for it.">check Saudia's email</span>` : "";
       return `<tr class="salrow" data-mrow="${i}">
         <td><span class="seg" role="group" aria-label="Mileage on job ${esc(m.jid)}">
              <button type="button" class="sg ok" data-app="${i}" data-v="1">Approved</button>
              <button type="button" class="sg no" data-app="${i}" data-v="0">Not approved</button></span></td>
         <td class="mono">${esc(m.jid)}</td><td>${esc(m.cg)}</td><td class="mono">${m.date.slice(5)}</td>
-        ${S.milSource==="reimb" ? `<td class="mono">${use(m.estMiles,"estimated")}</td>` : `<td class="mono">${use(m.checkoutMiles,"checkout")}</td><td class="mono">${use(m.formMiles,"form")}</td>`}
+        ${S.milSource==="reimb" ? "" : `<td class="mono">${use(m.checkoutMiles,"checkout")}</td><td class="mono">${use(m.formMiles,"form")}</td>`}${hasEst ? `<td class="mono">${use(m.estMiles,"estimated")}</td>` : ""}
         <td><input type="number" data-miles="${i}" class="inp-miles" aria-label="Approved miles on job ${esc(m.jid)}" value="${show(m.miles)}" min="0" step="0.01" style="width:84px"></td>
         <td><span class="amtwrap">$<input type="number" data-amt="${i}" class="inp-amt" aria-label="Approved amount on job ${esc(m.jid)}" value="" min="0" step="0.01" style="width:88px"></span></td>
-        <td>${st}</td></tr>${m.note?`<tr class="salrow"><td></td><td colspan="8" class="adminnote">📝 ${esc(m.note)}</td></tr>`:""}`;
+        <td>${st}${appr}</td></tr>${m.note?`<tr class="salrow"><td></td><td colspan="9" class="adminnote">📝 ${esc(m.note)}</td></tr>`:""}`;
     }).join("");
   $("mil-skipped").style.display = S.milSkipped.length ? "block" : "none";
   $("mil-skipped-list").innerHTML = S.milSkipped.map(t=>`<li>${esc(t)}</li>`).join("");
@@ -1051,7 +1067,7 @@ $("set-mile").addEventListener("input", ()=>{
 $("mil-add-btn").addEventListener("click", ()=>{
   const j = S.jobs.find(x=>x.jid===$("mil-add-job").value);
   if (!j) return;
-  S.mileageCand.push({ jid:j.jid, cg:j.cg, client:j.client, date:j.date, submitter:"", mismatch:false, conflict:j.bonus>0, agree:false, filled:false,
+  S.mileageCand.push({ jid:j.jid, cg:j.cg, client:j.client, date:j.date, submitter:"", mismatch:false, conflict:j.bonus>0, agree:false, filled:false, split:false,
     formMiles:null, checkoutMiles:null, estMiles:null, pending:false, claimedAmount:0, miles:null, include:j.bonus>0 ? false : null, note:"" });
   renderMileage(); updateTape();
 });

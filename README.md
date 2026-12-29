@@ -40,29 +40,32 @@ The bookings export needs no special handling: pull the whole month.
 1. **Upload** the Care.com export (`CareAtWorkBackupCareJobs…xlsx`, cancelled +
    active/completed) and the bookings export (`bookings-Month-Year.xlsx`)
 2. **Answer the questions** — the app applies every rule automatically
-   (CA daily overtime, 4-hour minimum, weekly-OT check, reassignment-shadow
+   (CA daily overtime and double time, holiday rate, 4-hour minimum, weekly-OT check, reassignment-shadow
    and couldn't-fill exclusion, multi-day cancellation grouping) and only
    asks about the true judgment calls:
    - rate / mileage rate / invoice number (pre-filled, editable)
    - any client names it couldn't match
    - the reason for any time change over 45 minutes (see below)
-   - which mileage reimbursements to include, and the billable miles
-   - how to bill each cancellation — now **pre-set from the measured notice**
-     (>24hr flat · <24hr hours · no charge), so you're confirming rather than
-     guessing. Each row shows where it came from: `✓ Care` means Care.com listed
+   - whether each short shift bills the requested or the worked hours
+   - the miles Care.com approved for each job
+   - why each job was cancelled, which decides whether it bills at all. The fee is
+     **pre-set from the measured notice** (>24hr flat · <24hr hours · no charge). Each row shows where it came from: `✓ Care` means Care.com listed
      the cancellation and the ID is theirs; `⚠ not in Care export` means only
      Sitterwise has it, so look their job ID up before sending.
 3. **Download** the .xlsx and send it to Care.com yourself.
+
+**Build** waits until every short shift, mileage row and cancellation has an answer, and
+says what is still open.
 
 The receipt tape on the right shows the running total as you answer.
 The spreadsheet's own formulas do the final math.
 
 **Mileage:** upload the caregiver Mileage Request form export (Cognito) as an
-optional third file — it is the source of truth for billable miles. The app
-matches each submission to its invoice job, pre-fills the over-40 miles,
-auto-skips jobs that also carry a bonus (Care.com won't pay both unless
-pre-approved), and explains every submission it leaves off. Without the form,
-mileage falls back to reimbursement-based estimates.
+optional third file. The app matches each submission to its invoice job and explains
+every one it leaves off, but the caregiver's miles are only a guide: Care.com pays the
+miles its Relationship Manager approved, so nothing bills until that number is typed in.
+Jobs that also carry a bonus start at **Not approved**. A job that isn't listed can be
+added. Without the form, the guide falls back to the bookings export.
 
 **Time changes:** Care.com wants a note in the Notes column for any time change
 greater than 45 minutes. The app compares the requested times in the Care.com
@@ -72,14 +75,14 @@ than 45 minutes are listed in step 2 with a note giving both sets of times; type
 the reason in.
 
 **Extra time:** when a caregiver worked longer than Care.com requested, the invoice
-bills the worked hours, to the minute, with the 4-hour minimum and overtime worked
-out on them. Every such job is listed in step 2 with what it adds, and **Skip** puts
-it back on the requested hours. Jobs that ran short or moved without getting longer
-still bill the requested hours. This follows Care.com's Invoice Template Instructions:
-Actual is always the exact hours worked, the charge comes from Requested, and
-Requested matches Actual when the caregiver worked longer. The app can't tell why a
-job ran short, so if a caregiver left early for personal reasons or was sent home
-over quality of care, change Requested to the worked times by hand.
+bills the worked hours, with the 4-hour minimum and overtime worked out on them. Every such job is listed in step 2 with what it adds, and **Skip** puts
+it back on the requested hours. Care.com doesn't pay for time before the requested start
+unless the family asked for it, so an early arrival isn't billed until you press **Bill
+all**. Requested and worked times are both rounded to the quarter hour first.
+
+**Short shifts:** the files don't say why a job ran short, so each one gets two buttons.
+**Requested** when the family sent the caregiver home early; **Worked** when the caregiver
+left for personal reasons or over quality of care.
 
 Out-of-state jobs, and jobs without one finished booking to compare, bill on
 Care.com's hours, and step 2 says how many there are.
@@ -91,12 +94,20 @@ internal guidance only — they are never printed on the invoice.
 
 ## Rules baked in
 
-- $42/hr regular · 1.5× CA overtime over 8 hrs/day (rate editable)
-- 4-hour minimum on short bookings
+- $42/hr regular (rate editable)
+- California shifts: 1.5× after 8 hours, 2× after 12, each on its own "CA OT" row
+- Holidays: 1.5× on New Year's Day, Memorial Day, July 4th, Labor Day, Thanksgiving and
+  Christmas Day, on the calendar date itself. A shift that crosses midnight is split there.
+  Holiday hours don't count toward overtime
+- Overtime, double time and the holiday rate apply only to hours worked. Requested hours the
+  caregiver didn't work, and hours added by the 4-hour minimum, bill at the regular rate
+- 4-hour minimum on short bookings, except when the caregiver cut the shift short
 - Mileage over 40-mile round trip at the IRS rate for the month worked: $0.765/mi from
   January 2027, $0.76/mi before that (rate editable; add new rates to `MILE_RATES` in `app.js`)
-- Cancellations: $30 flat for >24 hr notice; booked hours (capped at 8) at the
+- Cancellations: $30 flat for >24 hr notice; booked hours (4 to 8) at the
   hourly rate for <24 hr; one fee for multi-day or double-staffed bookings
+- No cancellation fee when no caregiver was assigned, the job was never accepted in the
+  portal, or the caregiver was sick, late or missed the intro call
 - Bonuses from the Care.com export, never duplicated onto overtime lines
 - Tips are never billed to Care.com (flagged for OnPay instead)
 - Lifesaver bonuses are a Sitterwise caregiver incentive, never a Care.com

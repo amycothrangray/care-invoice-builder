@@ -184,6 +184,9 @@ $("btn-analyze").addEventListener("click", async () => {
       S.xeroFile ? readText(S.xeroFile) : Promise.resolve(null)]);
     analyze(careWB, bookWB, milWB, xeroTxt);
   } catch(e) {
+    // a half-finished read must not leave last month's answers ready to build
+    dropBuilt();
+    ["card-questions","card-clients"].forEach(id=>$(id).classList.add("locked"));
     errBox.textContent = "Couldn't read the files: " + e.message + " — make sure these are the two monthly .xlsx exports.";
     errBox.style.display = "block";
   }
@@ -250,9 +253,9 @@ function findTimeChanges(jobs, bRows) {
     if (!ran) { unchecked++; continue; }
     j.worked = { start:hhmmOf(ws), end:hhmmOf(ws+ran) }; j.workedMin = ran;
     const diff = ran-spanMin(j.start,j.end);
+    // Care.com doesn't pay for time before the requested start unless the family asked for it
+    j.earlyMin = Math.max(720-(spanMin(j.start,j.worked.start)+720)%1440, 0);
     if (diff > 0) {
-      // Care.com doesn't pay for time before the requested start unless the family asked for it
-      j.earlyMin = Math.max(720-(spanMin(j.start,j.worked.start)+720)%1440, 0);
       j.extraMin = diff;
       j.billExtra = !j.earlyMin ? "all" : diff > j.earlyMin ? "late" : "none";
     } else if (diff < 0) j.shortMin = -diff;
@@ -269,11 +272,12 @@ function findTimeChanges(jobs, bRows) {
 /* The span a job bills on, by Care.com's billing guide: the requested hours, unless
    the caregiver worked longer, or left early for a reason that isn't the family's. */
 function billedSpan(j) {
-  const W = j.worked;
+  const W = j.worked, choice = j.shortMin ? j.billShort : j.extraMin ? j.billExtra : "";
   let t = { start:j.start, end:j.end };
-  if (j.extraMin && j.billExtra === "all") t = W;
-  else if (j.extraMin && j.billExtra === "late") t = { start:j.start, end:W.end };
-  else if (j.shortMin && j.billShort === "worked") t = W;
+  if (choice === "all") t = W;
+  else if (choice === "late" || choice === "worked") t = { start:j.earlyMin ? j.start : W.start, end:W.end };
+  // same length but moved: the hours are the same, so the clock only matters next to a holiday
+  else if (W && !j.shortMin && !j.extraMin && nearHoliday(j)) t = W;
   return { start:t.start, end:t.end, min:spanMin(t.start,t.end) };
 }
 
@@ -290,6 +294,8 @@ function holidayName(iso) {
 }
 const nextDay = iso => { const [y,m,d]=iso.split("-").map(Number); return isoDate(new Date(y,m-1,d+1,12)); };
 
+const nearHoliday = j => !!(holidayName(j.date) || holidayName(nextDay(j.date)));
+
 /* Split a job's billed time into runs at one rate each, in clock order. Every figure
    that counts hours (tape, workbook, overtime checks) comes from here.
      hol  1.5x, hours worked on a Care.com holiday; they never count toward overtime
@@ -298,16 +304,22 @@ const nextDay = iso => { const [y,m,d]=iso.split("-").map(Number); return isoDat
      reg  everything else, including time billed but not worked (sent home early, or
           the 4-hour minimum), since Care.com pays premium rates only on hours worked */
 function billRuns(j) {
-  const b = billedSpan(j), leftEarly = j.shortMin > 0 && j.billShort === "worked";
+  const b = billedSpan(j), leftEarly = j.shortMin > 0 && (j.billShort === "worked" || j.billShort === "all");
   const total = leftEarly ? b.min : Math.max(b.min, 240);
-  const worked = j.shortMin ? Math.min(j.workedMin, b.min) : b.min;
-  const clock = toMin(j.shortMin ? j.worked.start : b.start);
-  const hol = [holidayName(j.date), holidayName(nextDay(j.date))];
+  // the part of the billed span the caregiver worked, in minutes from its start
+  let from = 0, to = b.min;
+  if (j.worked && (j.shortMin || j.extraMin)) {
+    const startedAt = (toMin(j.worked.start)-toMin(b.start)+2160)%1440-720;
+    to = startedAt+j.workedMin; from = Math.max(startedAt, 0);
+    // started late and finished late: all of it was worked, so count it against the billed hours
+    if (to > b.min && !nearHoliday(j)) { from = Math.max(from-(to-b.min), 0); to = b.min; }
+  }
+  const clock = toMin(b.start), hol = [holidayName(j.date), holidayName(nextDay(j.date))];
   const runs = [];
   let n = 0, regWorked = 0;
   for (let i=0; i<total; i++) {
     let kind = "reg", name = "";
-    if (i < worked) {
+    if (i >= from && i < to && i < b.min) {
       name = hol[clock+i < 1440 ? 0 : 1];
       if (name) kind = "hol";
       else { n++; if (j.state === "CA") kind = n > 720 ? "dbl" : n > 480 ? "ot" : "reg"; }
@@ -562,7 +574,6 @@ function analyze(careWB, bookWB, milWB, xeroTxt) {
     S.milCol = milEntries.milesCol || ""; S.milBlank = milEntries.blank || 0;
     const byJid = new Map(jobs.map(j=>[j.jid, j]));
     const bkMap = new Map(bRows.map(r=>[String(r.bk), r]));
-    const seenJid = new Set();
     for (const e of milEntries) {
       let j = byJid.get(e.job), how = "";
       if (!j) {
@@ -574,8 +585,6 @@ function analyze(careWB, bookWB, milWB, xeroTxt) {
           if (!j) { S.milSkipped.push(`${e.name} — booking #${e.job} (${bkr.client||""} ${bkr.date||""}) has no completed Care.com job this month — cancelled or not on this invoice`); continue; }
         } else { S.milSkipped.push(`${e.name} — job ${e.job} isn't on this month's Care.com export (likely next month's invoice, or already billed)`); continue; }
       }
-      if (seenJid.has(j.jid)) continue; // duplicate submission for the same job
-      seenJid.add(j.jid);
       // Who filed the claim isn't always who worked the job. A caregiver cancelled off
       // a job can still file mileage against its number — and then file again against
       // the job she did work, so the same drive arrives twice under two job numbers.
@@ -589,7 +598,8 @@ function analyze(careWB, bookWB, milWB, xeroTxt) {
   } else {
     // The bookings export now carries mileage approval itself. Use it when it is
     // populated; otherwise fall back to estimating from the Reimbursement column.
-    const jobFor = r => (r.jobs.map(j=>jobs.find(x=>x.jid===j)).find(Boolean))
+    // one cell can list every day of a multi-day booking, so go by the date too
+    const jobFor = r => jobs.find(x => r.jobs.includes(x.jid) && x.date===r.date) || jobs.find(x => r.jobs.includes(x.jid))
       || jobs.find(j => j.date===r.date && r.cg && (firstName(j.cg)===firstName(r.cg) || firstName(j.cg).slice(0,4)===firstName(r.cg).slice(0,4)));
     const approved = corp.filter(r => /appro/.test(r.milStatus) && (r.payMiles>0 || r.apprMiles>0 || r.rtMiles>40));
     if (approved.length) {
@@ -599,7 +609,7 @@ function analyze(careWB, bookWB, milWB, xeroTxt) {
         // prefer explicitly payable/approved miles; else derive the over-40 portion
         const miles = Math.round((r.payMiles || r.apprMiles || Math.max(r.rtMiles-40, 0))*10)/10;
         if (!j) { mileageOffInvoice.push(r); continue; }
-        mileageCand.push({ jid: j.jid, cg: j.cg, client: r.client||j.client, date: r.date,
+        mileageCand.push({ jid: j.jid, cg: j.cg, bkCg: r.cg, client: r.client||j.client, date: r.date,
           reimb: r.milAmt || r.reimb, miles, subMiles: miles, subAmt: r.milAmt || r.reimb,
           include: !(j.bonus > 0), conflict: j.bonus > 0,
           src: "approved in the bookings export", note: r.note || "" });
@@ -615,7 +625,7 @@ function analyze(careWB, bookWB, milWB, xeroTxt) {
         const desc = r.reimbDesc ? `reimbursement “${r.reimbDesc}” ($${r.reimb.toFixed(2)})` : `$${r.reimb.toFixed(2)} reimbursement`;
         const mixed = /\+|\/|extra|additional|kid|child/i.test(r.reimbDesc) && /mile/i.test(r.reimbDesc);
         const est = Math.round(r.reimb/mileRateFor((r.date||"").slice(0,7) || ym));
-        if (match) mileageCand.push({ jid: match.jid, cg: match.cg, client: r.client, date: r.date, reimb: r.reimb,
+        if (match) mileageCand.push({ jid: match.jid, cg: match.cg, bkCg: r.cg, client: r.client, date: r.date, reimb: r.reimb,
           miles: est, subMiles: est, subAmt: r.reimb, include: !(match.bonus > 0), conflict: match.bonus > 0,
           src: "estimated from reimbursement — upload the mileage form export for exact figures",
           mixed, note: [mixed ? `⚠ ${desc} covers more than mileage — enter only the mileage portion` : desc, r.note].filter(Boolean).join(" · ") });
@@ -677,7 +687,7 @@ function analyze(careWB, bookWB, milWB, xeroTxt) {
   // double-staffed: same client+date+start with 2+ billable rows → keep one, note it
   const seen = new Map();
   billable = billable.filter(r => {
-    const k = r.client+"|"+r.date+"|"+r.start;
+    const k = (r.client === "Care.com Family" ? r.bk : r.client)+"|"+r.date+"|"+r.start; // unmatched jobs aren't one family
     if (seen.has(k)) { excluded.push({why:"double", label:`${r.client} ${r.date.slice(5)} — second caregiver on the same cancelled job (one fee only)`}); return false; }
     seen.set(k, true); return true;
   });
@@ -689,7 +699,7 @@ function analyze(careWB, bookWB, milWB, xeroTxt) {
   let gid = 0;
   for (let i=1;i<billable.length;i++){
     const cur = billable[i], prev = billable[i-1];
-    if (prev.client !== cur.client) continue;
+    if (prev.client !== cur.client || cur.client === "Care.com Family") continue;
     if ((new Date(cur.date) - new Date(prev.date))/86400000 !== 1) continue;
     cur._g = prev._g ?? (prev._g = ++gid);
     if (prev.stamp && cur.stamp && Math.abs(cur.stamp - prev.stamp) <= 15*60000) cur._simul = true;
@@ -727,7 +737,14 @@ function analyze(careWB, bookWB, milWB, xeroTxt) {
   // Care.com pays only the miles its Relationship Manager approved, so the form's miles
   // are a guide and nothing bills until the approved number is typed in. include:
   // true = approved, false = not approved, null = not answered yet.
-  S.mileageCand = mileageCand.map(m => ({ ...m, miles:null, include:(m.conflict || m.mismatch) ? false : null }));
+  // One row per job, or two answers would fight over it: the caregiver who worked it wins.
+  const milRows = new Map(), ownClaim = m => !m.mismatch && (!m.bkCg || firstName(m.bkCg)===firstName(m.cg));
+  for (const m of mileageCand) {
+    const kept = milRows.get(m.jid), win = !kept || (ownClaim(m) && !ownClaim(kept)) ? m : kept, lose = win === m ? kept : m;
+    milRows.set(m.jid, win);
+    if (lose) S.milSkipped.push(`${lose.submitter || lose.bkCg || lose.cg} — a second mileage entry for job ${m.jid}, ${lose.subMiles} mi. The one listed above is ${win.submitter || win.bkCg || win.cg}'s, ${win.subMiles} mi`);
+  }
+  S.mileageCand = [...milRows.values()].map(m => ({ ...m, miles:null, include:(m.conflict || m.mismatch) ? false : null }));
   S.careCancN = careCanc.length;
 
   const times = findTimeChanges(jobs, bRows);
@@ -841,11 +858,14 @@ function renderQuestions(extra) {
     $("tbl-short").innerHTML = `<tr><th>Bill which hours?</th><th>Job</th><th>Caregiver</th><th>Date</th><th>Requested</th><th>Worked</th><th>Short by</th><th>Worked bills</th></tr>` +
       shortJobs.map((j,i)=>`<tr class="salrow">
         <td><span class="seg" role="group" aria-label="Hours to bill on job ${esc(j.jid)}">
-             <button type="button" class="sg ok" data-short="${i}" data-v="requested">Requested</button>
-             <button type="button" class="sg ok" data-short="${i}" data-v="worked">Worked</button></span></td>
+${
+             (!j.earlyMin ? [["requested","Requested"],["worked","Worked"]]
+              : j.workedMin > j.earlyMin ? [["requested","Requested"],["worked",`Worked from ${fmt12(j.start)}`],["all","All worked"]]
+              : [["requested","Requested"],["all","Worked"]])
+             .map(([v,t])=>`<button type="button" class="sg ok" data-short="${i}" data-v="${v}">${t}</button>`).join("")}</span></td>
         <td class="mono">${esc(j.jid)}</td><td>${esc(j.cg)}</td><td class="mono">${j.date.slice(5)}</td>
         <td class="mono">${span12(j.start,j.end)}</td><td class="mono">${span12(j.worked.start,j.worked.end)}</td>
-        <td><span class="pill less">${hrMin(j.shortMin)}</span></td><td class="mono" data-sless="${i}"></td></tr>`).join("");
+        <td><span class="pill less">${hrMin(j.shortMin)}</span>${j.earlyMin?` <span class="pill skip">started ${hrMin(j.earlyMin)} early</span>`:""}</td><td class="mono" data-sless="${i}"></td></tr>`).join("");
   } else $("q-short").style.display = "none";
   S.shortJobs = shortJobs;
 
@@ -1061,8 +1081,15 @@ function computeTotals(a) {
   return {regH:hrs.reg, otH:hrs.ot, dblH:hrs.dbl, holH:hrs.hol, bonus, mileCost, canc,
     total: Math.round((labor + bonus + mileCost + canc)*100)/100};
 }
+/* A built workbook is only good for the answers it was built from. */
+function dropBuilt() {
+  S.built = null;
+  $("dl-zone").style.display = "none";
+  $("card-download").classList.add("locked");
+}
 function updateTape() {
   if (!S.jobs.length) return;
+  dropBuilt();
   const a = collectAnswers(); const t = computeTotals(a);
   const set=(id,val,on)=>{ const el=$(id); el.querySelector(".amt").textContent=val; el.classList.toggle("subtle",!on); };
   set("tr-reg", `${t.regH.toFixed(2)}h · ${money(t.regH*a.rate)}`, t.regH>0);
@@ -1093,7 +1120,7 @@ function refreshHours(a) {
     document.querySelector(`[data-xrow="${i}"]`).classList.toggle("skipped", j.billExtra==="none");
   });
   S.shortJobs.forEach((j,i)=>{
-    const less = laborCost({...j, billShort:"requested"},a) - laborCost({...j, billShort:"worked"},a);
+    const less = laborCost({...j, billShort:"requested"},a) - laborCost({...j, billShort:j.workedMin > j.earlyMin ? "worked" : "all"},a);
     document.querySelector(`[data-sless="${i}"]`).textContent = less > 0.004 ? money(less)+" less" : "the same";
   });
   const open = openItems();

@@ -82,7 +82,8 @@ all**. Requested and worked times are both rounded to the quarter hour first.
 
 **Short shifts:** the files don't say why a job ran short, so each one gets two buttons.
 **Requested** when the family sent the caregiver home early; **Worked** when the caregiver
-left for personal reasons or over quality of care.
+left for personal reasons or over quality of care. If the caregiver also started early,
+**Worked** counts from the requested start, and a third button bills all of it.
 
 Out-of-state jobs, and jobs without one finished booking to compare, bill on
 Care.com's hours, and step 2 says how many there are.

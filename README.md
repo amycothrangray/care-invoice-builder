@@ -69,8 +69,20 @@ greater than 45 minutes. The app compares the requested times in the Care.com
 export with the worked times in the bookings export (a booking holds the worked
 times once the caregiver checks out). Jobs whose start, end or length moved more
 than 45 minutes are listed in step 2 with a note giving both sets of times; type
-the reason in. Billed hours don't change. Out-of-state jobs, and jobs without one
-finished booking to compare, are counted as "could not be checked."
+the reason in.
+
+**Extra time:** when a caregiver worked longer than Care.com requested, the invoice
+bills the worked hours, to the minute, with the 4-hour minimum and overtime worked
+out on them. Every such job is listed in step 2 with what it adds, and **Skip** puts
+it back on the requested hours. Jobs that ran short or moved without getting longer
+still bill the requested hours. This follows Care.com's Invoice Template Instructions:
+Actual is always the exact hours worked, the charge comes from Requested, and
+Requested matches Actual when the caregiver worked longer. The app can't tell why a
+job ran short, so if a caregiver left early for personal reasons or was sent home
+over quality of care, change Requested to the worked times by hand.
+
+Out-of-state jobs, and jobs without one finished booking to compare, bill on
+Care.com's hours, and step 2 says how many there are.
 
 If the bookings export has an **Admin Notes** column, each note appears right
 next to the judgment call it explains (cancellations, mileage, unmatched

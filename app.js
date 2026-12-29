@@ -33,7 +33,6 @@ const S = {
   unmatched: [],       // jobs needing client names
   mileageCand: [],     // mileage candidates on the invoice
   month: null, year: null,
-  weeklyOTWarn: [],
   adminNotes: [],      // internal guidance only — never written to the invoice
   dblBill: [],         // completed jobs that may duplicate a billed cancellation
   milSkipped: [],      // mileage form entries that don't belong on this invoice
@@ -43,6 +42,7 @@ const S = {
   milSource: "none",   // "book" (bookings mileage cols) · "form" (Cognito) · "reimb" (estimate)
   lifesavers: [],      // Sitterwise lifesaver bonuses — never billed to Care.com
   careHasStatus: false,// did the Care export carry a Status column?
+  longJobs: [],        // jobs that ran longer than requested, longest first
   oddStatus: [],       // Care rows with a status that is neither done/completed nor cancelled
   excludeJobs: new Set(), // completed Care jobs excluded from the invoice (not actually worked)
   built: null,         // {blob, filename, total}
@@ -207,28 +207,41 @@ const toMin = t => { const [h,m]=t.split(":").map(Number); return h*60+m; };
 const hrMin = n => [Math.floor(n/60) ? Math.floor(n/60)+" hr" : "", n%60 ? n%60+" min" : ""].filter(Boolean).join(" ");
 const span12 = (s,e) => `${fmt12(s)}–${fmt12(e)}`;
 
-/* Compare what Care.com requested with what the caregiver worked. The Care export
+/* Minutes a booking really ran, or 0 when its times can't be trusted (zero length,
+   or 24 hours and up, which is a multi-day booking typed as one shift). */
+function workedMinutes(r) {
+  const raw = toMin(r.end)-toMin(r.start);
+  const days = r.endDate ? Math.round((atTime(r.endDate,"12:00")-atTime(r.date,"12:00"))/86400000) : (raw < 0 ? 1 : 0);
+  const n = raw + days*1440;
+  return n > 0 && n < 1440 ? n : 0;
+}
+const spanHrs = (s,e) => ((toMin(e)-toMin(s)+1440)%1440)/60;
+
+/* Pair each Care.com job with the times the caregiver worked. The Care export
    holds the requested times. A Sitterwise booking holds the BOOKED times until the
    caregiver checks out, and the WORKED times after, so only finished bookings count.
    The bookings export is always Pacific time and Care.com's is local to the job, so
    out-of-state jobs can't be compared. Anything we can't pair with exactly one
-   booking on the same date is counted as unchecked, never guessed at. */
+   booking on the same date is counted as unchecked and billed on Care.com's hours.
+   Sets j.worked and j.extraMin; returns the changes big enough to need a note. */
 function findTimeChanges(jobs, bRows) {
   const finished = r => (r.status==="completed" || r.status==="paid") && r.start && r.end;
   const sameCg = (a,b) => lastName(a).toLowerCase()===lastName(b).toLowerCase() && firstName(a).slice(0,4)===firstName(b).slice(0,4);
   const changes = []; let unchecked = 0;
   for (const j of jobs) {
+    j.worked = null; j.extraMin = 0; j.billExtra = false;
     let hits = [];
     if (j.state === "CA") {
       hits = bRows.filter(r => r.date===j.date && r.jobs.includes(j.jid) && finished(r));
       if (hits.length > 1) hits = hits.filter(r => sameCg(r.cg, j.cg));
       if (!hits.length) hits = bRows.filter(r => r.date===j.date && !r.jobs.length && r.svc==="Corporate (Invoiced)" && finished(r) && sameCg(r.cg, j.cg));
     }
-    if (hits.length !== 1) { unchecked++; continue; }
-    const r = hits[0];
-    const length = (s,e) => (toMin(e)-toMin(s)+1440)%1440;
+    const r = hits[0], ran = hits.length === 1 ? workedMinutes(r) : 0;
+    if (!ran) { unchecked++; continue; }
+    j.worked = { start:r.start, end:r.end };
     const startBy = (toMin(r.start)-toMin(j.start)+2160)%1440-720;   // minutes later (+) or earlier (-)
-    const longerBy = length(r.start,r.end)-length(j.start,j.end);
+    const longerBy = ran-Math.round(spanHrs(j.start,j.end)*60);
+    if (longerBy > 0) { j.extraMin = longerBy; j.billExtra = true; }
     const endBy = startBy+longerBy;
     if (Math.max(Math.abs(startBy), Math.abs(endBy), Math.abs(longerBy)) <= TIME_NOTE_MIN) continue;
     changes.push({ jid:j.jid, cg:j.cg, client:j.client, date:j.date, start:j.start, end:j.end,
@@ -236,6 +249,28 @@ function findTimeChanges(jobs, bRows) {
       note:`Time change: requested ${span12(j.start,j.end)}, worked ${span12(r.start,r.end)}.` });
   }
   return { changes, unchecked };
+}
+
+/* The hours a job bills on. Care.com's template instructions: bill the requested
+   hours, unless the caregiver worked longer, in which case Requested matches Actual.
+   Everything that counts hours (tape, workbook, overtime checks) goes through here. */
+function billedSpan(j) {
+  const t = j.extraMin > 0 && j.billExtra ? j.worked : j;
+  return { start:t.start, end:t.end, hrs:spanHrs(t.start,t.end) };
+}
+/* labor for one job: 4-hour minimum, then CA overtime past 8 */
+const laborHrs = hrs => { const h = Math.max(hrs, 4); return { reg:Math.min(h,8), ot:Math.max(h-8,0) }; };
+const laborTotal = j => { const l = laborHrs(billedSpan(j).hrs); return l.reg+l.ot; };
+const laborCost = (hrs,a) => { const l = laborHrs(hrs); return l.reg*a.rate + l.ot*a.otRate; };
+
+/* weekly OT check (warn only — historically never triggers) */
+function weeklyOT() {
+  const wk = {};
+  for (const j of S.jobs) {
+    if (S.excludeJobs.has(j.jid)) continue;
+    const k=j.cg+"|"+isoWeek(j.date); wk[k]=(wk[k]||0)+Math.min(billedSpan(j).hrs,8);
+  }
+  return Object.entries(wk).filter(([,v])=>v>40).map(([k,v])=>k.split("|")[0]+" ("+v.toFixed(1)+"h)");
 }
 
 /* The Cognito mileage-request export. Column names on this form have changed
@@ -303,6 +338,7 @@ function analyze(careWB, bookWB, milWB, xeroTxt) {
     date:   bc("start date"),
     start:  bc("start time"),
     end:    bc("end time"),
+    endD:   bc("end date"),
     // "Total Hours" was split into Hours Worked / Hours Billed. Billed is what we bill.
     hrsB:   bc("hours billed"),
     hrsW:   bc("hours worked","total hours"),
@@ -335,6 +371,7 @@ function analyze(careWB, bookWB, milWB, xeroTxt) {
       client: cleanName(at(r,IDX.client)), email: String(at(r,IDX.email) ?? "").trim(),
       svc: String(at(r,IDX.svc)||"").trim(),
       date: isoDate(at(r,IDX.date)), start: hhmm(at(r,IDX.start)), end: hhmm(at(r,IDX.end)),
+      endDate: isoDate(at(r,IDX.endD)),
       hrs: hrsB || hrsW, hrsWorked: hrsW || hrsB,
       minApplied: /^(true|yes|1)$/i.test(String(at(r,IDX.minApp) ?? "").trim()),
       cg: cleanName(at(r,IDX.cg)), status: String(at(r,IDX.status)||"").trim().toLowerCase(),
@@ -611,10 +648,7 @@ function analyze(careWB, bookWB, milWB, xeroTxt) {
   const times = findTimeChanges(jobs, bRows);
   S.timeChanges = times.changes; S.timeUnchecked = times.unchecked;
 
-  // weekly OT check (warn only — historically never triggers)
-  const wk = {};
-  jobs.forEach(j => { const k=j.cg+"|"+isoWeek(j.date); wk[k]=(wk[k]||0)+Math.min(j.hrs,8); });
-  S.weeklyOTWarn = Object.entries(wk).filter(([,v])=>v>40).map(([k,v])=>k.split("|")[0]+" ("+v.toFixed(1)+"h)");
+  S.excludeJobs = new Set();   // last month's choices don't carry over
 
   // ---- step 4: every invoiced job that isn't Care.com ----
   S.clientInvoices = []; S.clientSkipped = [];
@@ -636,12 +670,13 @@ function analyze(careWB, bookWB, milWB, xeroTxt) {
 function renderQuestions(extra) {
   setStep(2);
   $("card-questions").classList.remove("locked");
+  // rows left from an earlier read would be collected against this month's jobs
+  ["clients","extra","times","mileage","canc","exclude"].forEach(t => { $("tbl-"+t).innerHTML = ""; });
   const mn = MONTHS[S.month-1];
   $("tape-month").textContent = mn + " " + S.year;
   $("analysis-sub").textContent = `Read both files for ${mn} ${S.year}. Here's what the rules found — confirm the calls below.`;
 
-  const otJobs = S.jobs.filter(j=>j.hrs>8).length;
-  const minJobs = S.jobs.filter(j=>j.hrs<4).length;
+  const longJobs = S.jobs.filter(j=>j.extraMin>0).sort((x,y)=>y.extraMin-x.extraMin);
   const bonusN = S.jobs.filter(j=>j.bonus>0).length;
   const lastMin = S.cancBillable.filter(c=>c.mode==="<24").length;
   const autoGrouped = S.cancBillable.filter(c=>c.grouped).length;
@@ -649,12 +684,13 @@ function renderQuestions(extra) {
   const byJobN = S.jobs.filter(j=>j.matchedBy==="job#").length;
   const chips = [
     `<span class="chip"><b>${S.jobs.length}</b> completed jobs</span>`,
-    `<span class="chip"><b>${otJobs}</b> CA overtime splits</span>`,
-    minJobs ? `<span class="chip"><b>${minJobs}</b> under 4-hr minimum</span>` : "",
+    `<span class="chip" id="chip-ot"></span>`,
+    `<span class="chip" id="chip-min"></span>`,
     `<span class="chip"><b>${bonusN}</b> bonuses</span>`,
     `<span class="chip"><b>${S.cancBillable.length}</b> billable cancellations</span>`,
     `<span class="chip good"><b>${S.cancExcluded.length}</b> excluded (shadows / unfilled)</span>`,
-    S.weeklyOTWarn.length ? `<span class="chip warn">⚠ weekly OT: ${S.weeklyOTWarn.join(", ")}</span>` : `<span class="chip good">weekly OT: none</span>`,
+    `<span class="chip" id="chip-week"></span>`,
+    longJobs.length ? `<span class="chip warn">⏱ ${longJobs.length} job(s) ran longer than requested — extra time is billed, check it below</span>` : "",
     extra.tips.length ? `<span class="chip warn">⚠ ${extra.tips.length} tip(s) on corporate jobs — left OFF the invoice (route via OnPay)</span>` : "",
     extra.mileageOffInvoice.length ? `<span class="chip warn">${extra.mileageOffInvoice.length} mileage reimbursement(s) on jobs NOT in the Care export — excluded</span>` : "",
     S.jobs.some(j=>j.oddId) ? `<span class="chip warn">⚠ non-standard job ID: ${S.jobs.filter(j=>j.oddId).map(j=>j.jid).join(", ")} — confirm it's legit</span>` : "",
@@ -663,7 +699,7 @@ function renderQuestions(extra) {
     S.mileageCand.some(m=>m.include && !m.miles) ? `<span class="chip warn">⚠ ${S.mileageCand.filter(m=>m.include && !m.miles).length} mileage row(s) are ticked but set to 0 miles — they add nothing to the invoice</span>` : "",
     S.mileageCand.some(m=>m.mismatch) ? `<span class="chip warn">⚠ ${S.mileageCand.filter(m=>m.mismatch).length} mileage claim(s) filed by someone other than the caregiver on the job — unticked, confirm who drove</span>` : "",
     S.timeChanges.length ? `<span class="chip warn">⏱ ${S.timeChanges.length} time change(s) over ${TIME_NOTE_MIN} min — add the reason below</span>` : "",
-    S.timeUnchecked ? `<span class="chip warn">${S.timeUnchecked} job(s) could not be checked for time changes — no single finished Sitterwise booking in Pacific time to compare</span>` : "",
+    S.timeUnchecked ? `<span class="chip warn">${S.timeUnchecked} job(s) billed on Care.com's hours, not checked for extra time or time changes — no single finished Sitterwise booking in Pacific time to compare</span>` : "",
     S.dblBill.length ? `<span class="chip warn">⚠ ${S.dblBill.length} possible double-bill(s): a billed cancellation's caregiver also has a completed job that day — see below</span>` : "",
     S.adminNotes.length ? `<span class="chip note">📝 ${S.adminNotes.length} admin note(s) in the bookings file — shown next to the calls below</span>` : "",
     S.careHasStatus
@@ -692,6 +728,20 @@ function renderQuestions(extra) {
         <td><input type="text" data-uidx="${i}" class="inp-client" value="" placeholder="Care.com Family" style="width:200px"></td></tr>${n?`<tr><td colspan="4" class="adminnote">📝 ${esc(n.note)}</td></tr>`:""}`;
       }).join("");
   } else $("q-clients").style.display = "none";
+
+  // extra time worked
+  if (longJobs.length) {
+    $("q-extra").style.display = "block";
+    $("tbl-extra").innerHTML = `<tr><th>Bill it?</th><th>Job</th><th>Caregiver</th><th>Date</th><th>Requested</th><th>Worked</th><th>Extra</th><th>Adds</th></tr>` +
+      longJobs.map((j,i)=>`<tr class="salrow" data-xrow="${i}">
+        <td><span class="seg" role="group" aria-label="Bill the extra time on job ${esc(j.jid)}">
+             <button type="button" class="sg ok on" data-ext="${i}" data-v="1">Bill</button>
+             <button type="button" class="sg no" data-ext="${i}" data-v="0">Skip</button></span></td>
+        <td class="mono">${esc(j.jid)}</td><td>${esc(j.cg)}</td><td class="mono">${j.date.slice(5)}</td>
+        <td class="mono">${span12(j.start,j.end)}</td><td class="mono">${span12(j.worked.start,j.worked.end)}</td>
+        <td><span class="pill less">${hrMin(j.extraMin)}</span></td><td class="mono" data-xadd="${i}"></td></tr>`).join("");
+  } else $("q-extra").style.display = "none";
+  S.longJobs = longJobs;
 
   // time changes
   if (S.timeChanges.length) {
@@ -799,6 +849,13 @@ function renderQuestions(extra) {
   // Approved / Skip owns `include`; the two number fields are two views of the
   // same figure (the invoice bills miles in column N, O = N x rate), so editing
   // either keeps the other honest.
+  document.querySelectorAll(".sg[data-ext]").forEach(b=>b.addEventListener("click", ()=>{
+    const i = b.dataset.ext, on = b.dataset.v === "1";
+    S.longJobs[+i].billExtra = on;
+    document.querySelectorAll(`.sg[data-ext="${i}"]`).forEach(x=>x.classList.toggle("on", (x.dataset.v==="1")===on));
+    document.querySelector(`[data-xrow="${i}"]`).classList.toggle("skipped", !on);
+    updateTape();
+  }));
   document.querySelectorAll(".sg[data-app]").forEach(b=>b.addEventListener("click", ()=>{
     const i = +b.dataset.app, on = b.dataset.v === "1";
     S.mileageCand[i].include = on;
@@ -862,8 +919,8 @@ function computeTotals(a) {
   let regH=0, otH=0, bonus=0, miles=0;
   for (const j of S.jobs) {
     if (S.excludeJobs.has(j.jid)) continue;
-    const h = Math.max(j.hrs, 4); // 4-hr minimum
-    regH += Math.min(h,8); otH += Math.max(h-8,0);
+    const l = laborHrs(billedSpan(j).hrs);
+    regH += l.reg; otH += l.ot;
     bonus += j.bonus; miles += j.miles;
   }
   let canc = 0;
@@ -885,6 +942,21 @@ function updateTape() {
   set("tr-miles", money(t.mileCost), t.mileCost>0);
   set("tr-canc", money(t.canc), t.canc>0);
   $("tape-total").textContent = money(t.total);
+  refreshHours(a);
+}
+/* everything on the review screen that depends on which hours a job bills */
+function refreshHours(a) {
+  const on = S.jobs.filter(j=>!S.excludeJobs.has(j.jid));
+  $("chip-ot").innerHTML = `<b>${on.filter(j=>billedSpan(j).hrs>8).length}</b> CA overtime splits`;
+  const mins = on.filter(j=>billedSpan(j).hrs<4).length;
+  $("chip-min").innerHTML = `<b>${mins}</b> under 4-hr minimum`; $("chip-min").style.display = mins ? "" : "none";
+  const wk = weeklyOT();
+  $("chip-week").className = "chip "+(wk.length?"warn":"good");
+  $("chip-week").textContent = wk.length ? "⚠ weekly OT: "+wk.join(", ") : "weekly OT: none";
+  S.longJobs.forEach((j,i)=>{
+    const add = laborCost(spanHrs(j.worked.start,j.worked.end),a) - laborCost(spanHrs(j.start,j.end),a);
+    document.querySelector(`[data-xadd="${i}"]`).textContent = !j.billExtra ? "not billed" : add > 0.004 ? "+"+money(add) : "$0.00 (4-hr min)";
+  });
 }
 
 /* ---------------- build the workbook ---------------- */
@@ -954,7 +1026,8 @@ async function buildWorkbook(a) {
   const dateSerial = iso => { const [Y,M,D]=iso.split("-").map(Number); return Math.round((Date.UTC(Y,M-1,D)-Date.UTC(1899,11,30))/86400000); };
   const setCommon=(row,j)=>{ ws.getCell(row,1).value=/^\d+$/.test(j.jid)?Number(j.jid):j.jid; ws.getCell(row,2).value=j.cg; ws.getCell(row,3).value=j.client; ws.getCell(row,4).value=j.state||"CA";
     const dc=ws.getCell(row,5); dc.value=dateSerial(j.date); dc.numFmt="mm-dd-yy"; };
-  const setTimes=(row,s,e)=>{ [[6,s],[7,e],[9,s],[10,e]].forEach(([c,t])=>{ const cell=ws.getCell(row,c); cell.value=timeFrac(t); cell.numFmt="h:mm AM/PM"; }); };
+  // Actual (F,G) is always what the caregiver worked; Requested (I,J) is what bills.
+  const setTimes=(row,act,s,e)=>{ [[6,act.start],[7,act.end],[9,s],[10,e]].forEach(([c,t])=>{ const cell=ws.getCell(row,c); cell.value=timeFrac(t); cell.numFmt="h:mm AM/PM"; }); };
   const setFormulas=(row)=>{ ws.getCell(row,8).value={formula:`(MOD(G${row}-F${row},1)*24)`};
     ws.getCell(row,11).value={formula:`(MOD(J${row}-I${row},1)*24)`};
     ws.getCell(row,15).value={formula:`SUM(N${row}*${a.mileRate})`};
@@ -962,12 +1035,13 @@ async function buildWorkbook(a) {
     ws.getCell(row,12).numFmt=MONEYFMT; ws.getCell(row,15).numFmt=MONEYFMT; ws.getCell(row,16).numFmt=MONEYFMT; };
 
   for (const j of jobsSorted) {
-    let bh=j.hrs, rs=j.start, re=j.end, note="";
-    if (bh<4){ re=addMin(rs,240); note=`4-hr minimum applied (booked ${bh} hrs).`; bh=4; }
+    const b=billedSpan(j), act=j.worked||j;
+    let bh=b.hrs, rs=b.start, re=b.end, note="";
+    if (bh<4){ re=addMin(rs,240); note=`4-hr minimum applied (${b.hrs>j.hrs?"worked":"booked"} ${+bh.toFixed(2)} hrs).`; bh=4; }
     if (j.miles>0) note=(note?note+" ":"")+`Mileage ${j.miles} mi round trip over 40-mi threshold @ $${a.mileRate}.`+(j.bonus>0?" Bonus + mileage both pre-approved.":"");
     if (j.timeNote) note = j.timeNote+(note?" "+note:"");
     if (bh<=8.000001) {
-      styleDataRow(r); setCommon(r,j); setTimes(r,rs,re);
+      styleDataRow(r); setCommon(r,j); setTimes(r,act,rs,re);
       ws.getCell(r,12).value=a.rate; if (j.bonus) ws.getCell(r,13).value=j.bonus; if (j.miles) ws.getCell(r,14).value=j.miles;
       if (note) ws.getCell(r,17).value=note;
       setFormulas(r); r++;
@@ -976,8 +1050,7 @@ async function buildWorkbook(a) {
       // first 8 hrs in the Requested columns; row 2 has no repeated identity, just
       // "CA OT" and the overtime span in the Requested columns.
       const regEnd=addMin(rs,480);
-      styleDataRow(r); setCommon(r,j);
-      [[6,rs],[7,re],[9,rs],[10,regEnd]].forEach(([c,t])=>{ const cell=ws.getCell(r,c); cell.value=timeFrac(t); cell.numFmt="h:mm AM/PM"; });
+      styleDataRow(r); setCommon(r,j); setTimes(r,act,rs,regEnd);
       ws.getCell(r,12).value=a.rate; if (j.bonus) ws.getCell(r,13).value=j.bonus; if (j.miles) ws.getCell(r,14).value=j.miles;
       if (note) ws.getCell(r,17).value=note;
       setFormulas(r); r++;
@@ -1430,9 +1503,10 @@ function askPayload() {
   const p = {
     month: `${MONTHS[S.month-1]} ${S.year}`,
     rates: { regular: a.rate, overtime: a.otRate, mileagePerMile: a.mileRate, cancellationFee: a.cancFee },
-    rules: "Care.com: 4-hour minimum; California daily overtime over 8h at 1.5x; mileage only on miles over a 40-mile round trip; cancellations $30 flat over 24h notice, else up to 8h at the hourly rate.",
+    rules: "Care.com: bill the requested hours, or the worked hours when the caregiver worked longer; 4-hour minimum; California daily overtime over 8h at 1.5x; mileage only on miles over a 40-mile round trip; cancellations $30 flat over 24h notice, else up to 8h at the hourly rate.",
     completedJobs: S.jobs.map(j => ({
-      job: j.jid, date: j.date, start: j.start, end: j.end, hrs: +j.hrs.toFixed(2),
+      job: j.jid, date: j.date, requestedStart: j.start, requestedEnd: j.end, requestedHrs: +j.hrs.toFixed(2),
+      workedStart: j.worked?.start, workedEnd: j.worked?.end, billedHrs: +laborTotal(j).toFixed(2),
       caregiver: tok("cg", j.cg), client: tok("client", j.client),
       bonus: j.bonus || 0, state: j.state, careStatus: j.status,
       excludedFromInvoice: S.excludeJobs.has(j.jid) || undefined,
